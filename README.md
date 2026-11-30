@@ -2,7 +2,7 @@
 
 Listen to any PDF, with or without internet.
 
-[Download the app](https://github.com/OWNER/REPO/releases/latest)
+[Download the app](https://github.com/Wrapper-WS/Pagetalk/releases/latest)
 
 ## Install in 3 steps
 
