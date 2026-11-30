@@ -1,11 +1,23 @@
-<div align="center">
+# Pagetalk
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Listen to any PDF, with or without internet.
 
-  <h1>Built with AI Studio</h2>
+[Download the app](https://github.com/OWNER/REPO/releases/latest)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Install in 3 steps
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. Download **Pagetalk.apk** from the latest release.
+2. Open the file and allow installs from this source if your phone asks.
+3. Tap **Install**.
 
-</div>
+## What it does
+
+- Open PDFs without internet
+- Listen to them read aloud
+- Skips page numbers and repeating headers
+- Highlights the sentence being read
+- Keeps your place
+
+---
+
+Built by Wrapper Web Studio. Prepared by Eric Ibeh.

@@ -1,0 +1,6 @@
+{
+  "name": "Pagetalk",
+  "description": "Offline Android app for reading and listening to PDF files with synchronized highlighting and background playback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
