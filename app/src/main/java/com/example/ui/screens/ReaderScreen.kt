@@ -131,6 +131,7 @@ import com.example.ui.theme.LocalPagetalkColors
 import com.example.ui.theme.PoppinsFontFamily
 import com.example.ui.viewmodel.ReaderUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 
 @Composable
 fun ReaderScreen(
@@ -575,8 +576,13 @@ private fun PageViewContent(
 ) {
     val colors = LocalPagetalkColors.current
     val totalPages = uiState.pageCount.coerceAtLeast(1)
+    val initialPageIndex = if (playbackState.documentId == uiState.document?.id) {
+        playbackState.currentPageNumber.coerceIn(0, totalPages - 1)
+    } else {
+        uiState.currentPage.coerceIn(0, totalPages - 1)
+    }
     val pagerState = rememberPagerState(
-        initialPage = uiState.currentPage.coerceIn(0, totalPages - 1),
+        initialPage = initialPageIndex,
         pageCount = { totalPages }
     )
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
@@ -608,6 +614,7 @@ private fun PageViewContent(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }
             .distinctUntilChanged()
+            .drop(1)
             .collect { page -> onPageChanged(page) }
     }
 
@@ -1243,9 +1250,20 @@ private fun ListenViewContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                var isScrubbing by remember { mutableStateOf(false) }
+                var scrubValue by remember { mutableFloatStateOf(progress) }
+                val displayedProgress = if (isScrubbing) scrubValue else progress.coerceIn(0f, 1f)
+
                 Slider(
-                    value = progress.coerceIn(0f, 1f),
-                    onValueChange = onProgressScrub,
+                    value = displayedProgress,
+                    onValueChange = {
+                        isScrubbing = true
+                        scrubValue = it.coerceIn(0f, 1f)
+                    },
+                    onValueChangeFinished = {
+                        isScrubbing = false
+                        onProgressScrub(scrubValue)
+                    },
                     colors = SliderDefaults.colors(
                         thumbColor = colors.accent,
                         activeTrackColor = colors.accent,
@@ -1254,7 +1272,7 @@ private fun ListenViewContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics {
-                            contentDescription = "Listening progress, ${(progress * 100).toInt()} percent, page ${playbackState.currentPageNumber + 1}"
+                            contentDescription = "Listening progress, ${(displayedProgress * 100).toInt()} percent, page ${playbackState.currentPageNumber + 1}"
                         }
                 )
 

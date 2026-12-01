@@ -67,27 +67,46 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private var activeDocId: Long = -1L
     private var activePassword: String? = null
     private var initialTargetSentence: Int? = null
+    private var lastHandledTargetSentence: Int? = null
     private var observerJob: Job? = null
     private var preparationJob: Job? = null
     private var hasSyncedInitialPosition = false
+    private var lastPlaybackSyncKey: PlaybackSyncKey? = null
+
+    private data class PlaybackSyncKey(
+        val docId: Long,
+        val skipChoices: SkipChoices,
+        val sentenceCount: Int,
+        val firstSentenceId: Long?,
+        val lastSentenceId: Long?,
+        val userSkippedCount: Int,
+        val headingCount: Int
+    )
 
     fun openDocument(documentId: Long, password: String?, targetSentenceIndex: Int? = null) {
         if (activeDocId == documentId && observerJob != null) {
-            if (targetSentenceIndex != null) {
+            if (targetSentenceIndex != null && targetSentenceIndex != lastHandledTargetSentence) {
+                lastHandledTargetSentence = targetSentenceIndex
                 val targetSentence = _uiState.value.visibleSentences.firstOrNull {
                     it.orderIndex >= targetSentenceIndex
                 }
                 if (targetSentence != null) {
                     _uiState.update { it.copy(currentPage = targetSentence.pageNumber) }
                 }
-                playbackController.jumpToOrderIndex(targetSentenceIndex, autoPlay = false)
+                playbackController.jumpToOrderIndex(
+                    orderIndex = targetSentenceIndex,
+                    autoPlay = false,
+                    requester = "Reader.openTargetSentence"
+                )
             }
             return
         }
         activeDocId = documentId
         activePassword = password
         initialTargetSentence = targetSentenceIndex
+        lastHandledTargetSentence = targetSentenceIndex
         hasSyncedInitialPosition = false
+        lastPlaybackSyncKey = null
 
         observerJob?.cancel()
         preparationJob?.cancel()
@@ -168,8 +187,18 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 if (visible.isNotEmpty()) {
+                    val syncKey = PlaybackSyncKey(
+                        docId = doc.id,
+                        skipChoices = doc.toSkipChoices(),
+                        sentenceCount = visible.size,
+                        firstSentenceId = visible.firstOrNull()?.id,
+                        lastSentenceId = visible.lastOrNull()?.id,
+                        userSkippedCount = skippedCount,
+                        headingCount = headings.size
+                    )
                     if (!hasSyncedInitialPosition) {
                         hasSyncedInitialPosition = true
+                        lastPlaybackSyncKey = syncKey
                         val startOrderIdx = initialTargetSentence ?: doc.lastSentenceIndex
                         playbackController.loadDocument(
                             documentId = doc.id,
@@ -182,7 +211,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         )
                         val startSentence = visible.firstOrNull { it.orderIndex >= startOrderIdx } ?: visible.first()
                         _uiState.update { it.copy(currentPage = startSentence.pageNumber) }
-                    } else {
+                    } else if (syncKey != lastPlaybackSyncKey) {
+                        // Only update playback controller when sentences, headings, or skip rules actually changed.
+                        // Quiet position saves (lastPage / lastSentenceIndex / lastOpenedAt) NEVER trigger this!
+                        lastPlaybackSyncKey = syncKey
                         playbackController.updateActiveSentences(
                             sentences = visible,
                             headings = headings,
@@ -263,10 +295,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = page.coerceIn(0, (_uiState.value.pageCount - 1).coerceAtLeast(0))
         _uiState.update { it.copy(currentPage = clamped) }
         val docId = _uiState.value.document?.id ?: return
-        if (!playbackState.value.isPlaying) {
+        // Only adjust the paused cursor when the user actually turns to a DIFFERENT page while paused.
+        if (!playbackState.value.isPlaying && clamped != playbackState.value.currentPageNumber) {
             val firstOnPage = _uiState.value.visibleSentences.firstOrNull { it.pageNumber == clamped }
             if (firstOnPage != null) {
-                playbackController.jumpToOrderIndex(firstOnPage.orderIndex, autoPlay = false)
+                playbackController.jumpToOrderIndex(
+                    orderIndex = firstOnPage.orderIndex,
+                    autoPlay = false,
+                    requester = "PageView.swipeWhilePaused"
+                )
             } else {
                 viewModelScope.launch {
                     documentRepository.saveProgress(docId, clamped, playbackState.value.currentSentenceOrderIndex)
@@ -275,26 +312,34 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun togglePlayPause() = playbackController.togglePlayPause()
-    fun nextSentence() = playbackController.nextSentence()
-    fun previousSentence() = playbackController.previousSentence()
-    fun nextParagraph() = playbackController.nextParagraph()
-    fun previousParagraph() = playbackController.previousParagraph()
-    fun jumpToProgress(fraction: Float) = playbackController.jumpToProgressFraction(fraction)
+    fun togglePlayPause() = playbackController.togglePlayPause(requester = "ReaderUI.playPause")
+    fun nextSentence() = playbackController.nextSentence(requester = "ReaderUI.nextSentence")
+    fun previousSentence() = playbackController.previousSentence(requester = "ReaderUI.prevSentence")
+    fun nextParagraph() = playbackController.nextParagraph(requester = "ReaderUI.nextParagraph")
+    fun previousParagraph() = playbackController.previousParagraph(requester = "ReaderUI.prevParagraph")
+    fun jumpToProgress(fraction: Float) = playbackController.jumpToProgressFraction(fraction, requester = "ReaderUI.scrub")
 
     fun tapSentence(sentence: SentenceEntity, autoPlay: Boolean = true) {
         _uiState.update { it.copy(currentPage = sentence.pageNumber) }
-        playbackController.jumpToOrderIndex(sentence.orderIndex, autoPlay = autoPlay)
+        playbackController.jumpToOrderIndex(sentence.orderIndex, autoPlay = autoPlay, requester = "ReaderUI.tapSentence")
     }
 
     fun jumpToHeading(heading: HeadingEntity) {
         _uiState.update { it.copy(currentPage = heading.pageNumber) }
-        playbackController.jumpToOrderIndex(heading.sentenceIndex, autoPlay = playbackState.value.isPlaying)
+        playbackController.jumpToOrderIndex(
+            orderIndex = heading.sentenceIndex,
+            autoPlay = playbackState.value.isPlaying,
+            requester = "ReaderUI.jumpHeading"
+        )
     }
 
     fun readSentenceAgain(sentence: SentenceEntity) {
         _uiState.update { it.copy(currentPage = sentence.pageNumber) }
-        playbackController.jumpToOrderIndex(sentence.orderIndex, autoPlay = true)
+        playbackController.jumpToOrderIndex(
+            orderIndex = sentence.orderIndex,
+            autoPlay = true,
+            requester = "User.readSentenceAgain"
+        )
     }
 
     fun skipLinesLikeThis(sentence: SentenceEntity) {

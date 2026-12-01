@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.os.Looper
+import android.util.Log
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -21,11 +22,16 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
- * Foreground Media3 MediaSessionService bridging Pagetalk's offline SpeechPlaybackController
+ * Foreground Media3 MediaSessionService bridging Pagetalk's single SpeechPlaybackController
  * into Android's lock screen, media notification, and wired/Bluetooth headset controls.
+ * State updates flow strictly one-way outward; external commands are guarded against duplicates.
  */
 @OptIn(UnstableApi::class)
 class PagetalkMediaService : MediaSessionService() {
+
+    companion object {
+        private const val TAG = "PagetalkVoice"
+    }
 
     private var mediaSession: MediaSession? = null
     private var bridgePlayer: PagetalkBridgePlayer? = null
@@ -61,32 +67,33 @@ class PagetalkMediaService : MediaSessionService() {
                     intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                 }
                 if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                    Log.d(TAG, "MediaButton keyCode=${keyEvent.keyCode}")
                     when (keyEvent.keyCode) {
                         KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                            controller.play()
+                            controller.play(requester = "MediaButton.PLAY")
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                            controller.pause()
+                            controller.pause(requester = "MediaButton.PAUSE")
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                         KeyEvent.KEYCODE_HEADSETHOOK -> {
-                            controller.togglePlayPause()
+                            controller.togglePlayPause(requester = "MediaButton.PLAY_PAUSE")
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_NEXT,
                         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                            controller.nextSentence()
+                            controller.nextSentence(requester = "MediaButton.NEXT")
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_PREVIOUS,
                         KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                            controller.previousSentence()
+                            controller.previousSentence(requester = "MediaButton.PREVIOUS")
                             return true
                         }
                         KeyEvent.KEYCODE_MEDIA_STOP -> {
-                            controller.pause()
+                            controller.pause(requester = "MediaButton.STOP")
                             return true
                         }
                     }
@@ -134,6 +141,10 @@ private class PagetalkBridgePlayer(
     looper: Looper,
     private val controller: SpeechPlaybackController
 ) : SimpleBasePlayer(looper) {
+
+    companion object {
+        private const val TAG = "PagetalkVoice"
+    }
 
     private val speechAudioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
@@ -207,10 +218,12 @@ private class PagetalkBridgePlayer(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (playWhenReady) {
-            controller.play()
-        } else {
-            controller.pause()
+        val currentlyPlaying = controller.state.value.isPlaying
+        Log.d(TAG, "BridgePlayer.handleSetPlayWhenReady(requested=$playWhenReady, current=$currentlyPlaying)")
+        if (playWhenReady && !currentlyPlaying) {
+            controller.play(requester = "MediaSession.play")
+        } else if (!playWhenReady && currentlyPlaying) {
+            controller.pause(requester = "MediaSession.pause")
         }
         return Futures.immediateVoidFuture()
     }
@@ -220,19 +233,20 @@ private class PagetalkBridgePlayer(
         positionMs: Long,
         seekCommand: Int
     ): ListenableFuture<*> {
+        Log.d(TAG, "BridgePlayer.handleSeek(command=$seekCommand, posMs=$positionMs)")
         when (seekCommand) {
             Player.COMMAND_SEEK_TO_NEXT,
             Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-            Player.COMMAND_SEEK_FORWARD -> controller.nextSentence()
+            Player.COMMAND_SEEK_FORWARD -> controller.nextSentence(requester = "MediaSession.next")
             Player.COMMAND_SEEK_TO_PREVIOUS,
             Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            Player.COMMAND_SEEK_BACK -> controller.previousSentence()
+            Player.COMMAND_SEEK_BACK -> controller.previousSentence(requester = "MediaSession.previous")
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM -> {
                 val total = controller.state.value.totalVisibleSentences
                 if (total > 1) {
                     val totalMs = total * 4_000L
                     val fraction = (positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-                    controller.jumpToProgressFraction(fraction)
+                    controller.jumpToProgressFraction(fraction, requester = "MediaSession.scrub")
                 }
             }
         }
@@ -240,7 +254,10 @@ private class PagetalkBridgePlayer(
     }
 
     override fun handleStop(): ListenableFuture<*> {
-        controller.pause()
+        Log.d(TAG, "BridgePlayer.handleStop")
+        if (controller.state.value.isPlaying) {
+            controller.pause(requester = "MediaSession.stop")
+        }
         return Futures.immediateVoidFuture()
     }
 }
